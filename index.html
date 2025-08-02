@@ -1,0 +1,203 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Trivia MinTrabajo | v5.1 Final</title>
+    <script src="https://cdn.tailwindcss.com"></script>
+    <script type="module" src="https://esm.run/@google/generative-ai"></script>
+    <style>
+        @import url('https://fonts.googleapis.com/css2?family=Montserrat:wght@400;500;600;700&display=swap');
+        html { scroll-behavior: smooth; }
+        body { font-family: 'Montserrat', sans-serif; }
+        #analysis-content::-webkit-scrollbar { width: 8px; }
+        #analysis-content::-webkit-scrollbar-track { background: #f1f1f1; border-radius: 10px; }
+        #analysis-content::-webkit-scrollbar-thumb { background: #888; border-radius: 10px; }
+        .analysis-item { margin-bottom: 1rem; padding-left: 1rem; border-left: 4px solid #dbeafe; }
+        .analysis-item h5 { font-weight: 700; color: #1e3a8a; margin-bottom: 0.25rem; }
+    </style>
+</head>
+<body class="bg-gray-100 flex items-center justify-center min-h-screen p-4">
+
+    <div id="app-container" class="w-full max-w-4xl bg-white rounded-2xl shadow-xl p-6 md:p-10 transition-opacity duration-500 opacity-0">
+        <header class="text-center border-b-2 border-blue-600 pb-4 mb-6">
+            <h1 class="text-3xl md:text-4xl font-bold text-gray-800">🏛️ Gestor de Preguntas de Competencias MinTrabajo</h1>
+            <p id="model-display" class="text-gray-500 mt-2">v5.1 (Ajuste Final de Lógica)</p>
+        </header>
+
+        <main id="trivia-content">
+            <div class="mb-6"><h2 class="text-xl font-bold text-blue-700 mb-3">CASO</h2><div id="case-container" class="bg-blue-50 p-4 rounded-lg text-gray-700 text-justify"><p>Cargando...</p></div></div>
+            <div><h2 class="text-xl font-bold text-blue-700 mb-3">ENUNCIADO</h2><p id="statement-container" class="text-gray-800 mb-5 font-semibold text-justify">Cargando...</p><div id="options-container" class="space-y-4"></div></div>
+        </main>
+        
+        <div id="analysis-container" class="hidden mt-8">
+            <h3 id="feedback-header" class="text-2xl font-bold mb-4 text-center"></h3>
+            <div id="analysis-content" class="bg-gray-50 p-5 rounded-lg border border-gray-200 max-h-80 overflow-y-auto"></div>
+        </div>
+
+        <footer class="mt-8 pt-6 border-t border-gray-200 flex justify-center items-center">
+            <button id="verify-btn" class="action-btn bg-blue-600 text-white font-bold py-3 px-8 rounded-lg shadow-md hover:bg-blue-700 disabled:bg-gray-400 disabled:cursor-not-allowed" disabled>Verificar Respuesta ✅</button>
+            <button id="next-question-btn" class="hidden action-btn bg-green-600 text-white font-bold py-3 px-8 rounded-lg shadow-md hover:bg-green-700">Siguiente Pregunta ➡️</button>
+        </footer>
+    </div>
+
+    <div id="loading-overlay" class="fixed inset-0 bg-black bg-opacity-70 flex flex-col items-center justify-center text-white z-50">
+        <svg class="animate-spin h-10 w-10 text-white mb-4" xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24"><circle class="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" stroke-width="4"></circle><path class="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4zm2 5.291A7.962 7.962 0 014 12H0c0 3.042 1.135 5.824 3 7.938l3-2.647z"></path></svg>
+        <p id="loading-message" class="text-xl font-semibold">Conectando con la Base de Datos</p>
+    </div>
+    
+    <script type="module">
+        import { GoogleGenerativeAI, HarmCategory, HarmBlockThreshold } from "https://esm.run/@google/generative-ai";
+
+        const API_KEY = "AIzaSyCx9ZodEIR9VsEpqhE3AqzFVyW16M9sLHo";
+        const MODEL_NAME = "gemini-2.5-pro";
+
+        const genAI = new GoogleGenerativeAI(API_KEY);
+        const model = genAI.getGenerativeModel({ model: MODEL_NAME });
+        const generationConfig = { temperature: 0.8, topK: 1, topP: 1, maxOutputTokens: 8192 };
+        const safetySettings = [
+            { category: HarmCategory.HARM_CATEGORY_HARASSMENT, threshold: HarmBlockThreshold.BLOCK_NONE },
+            { category: HarmCategory.HARM_CATEGORY_HATE_SPEECH, threshold: HarmBlockThreshold.BLOCK_NONE },
+            { category: HarmCategory.HARM_CATEGORY_SEXUALLY_EXPLICIT, threshold: HarmBlockThreshold.BLOCK_NONE },
+            { category: HarmCategory.HARM_CATEGORY_DANGEROUS_CONTENT, threshold: HarmBlockThreshold.BLOCK_NONE },
+        ];
+
+        const dom = { appContainer: document.getElementById('app-container'), caseContainer: document.getElementById('case-container'), statementContainer: document.getElementById('statement-container'), optionsContainer: document.getElementById('options-container'), verifyBtn: document.getElementById('verify-btn'), nextQuestionBtn: document.getElementById('next-question-btn'), analysisContainer: document.getElementById('analysis-container'), feedbackHeader: document.getElementById('feedback-header'), analysisContent: document.getElementById('analysis-content'), loadingOverlay: document.getElementById('loading-overlay'), loadingMessage: document.getElementById('loading-message'), modelDisplay: document.getElementById('model-display') };
+        let state = { currentCase: null, statements: [], currentStatementIndex: 0, selectedAnswer: null, correctAnswer: null, isLoading: true, startTime: null };
+        
+        // --- PROMPT v5.1 ---
+        const getTriviaPrompt = () => `
+            ### ROL Y OBJETIVO PRINCIPAL
+            Actúa como 'AppGenius', un experto en crear contenido para una trivia de juicio situacional. Tu único objetivo es generar un objeto JSON válido que contenga un caso completo con tres enunciados, opciones y análisis detallados.
+
+            ### REGLAS DE FORMATO Y ESTRUCTURA (CRÍTICAS)
+            1.  **SALIDA EXCLUSIVA EN JSON**: Tu respuesta debe ser ÚNICAMENTE un objeto JSON válido, sin texto fuera del objeto.
+            2.  **LÍMITES DE EXTENSIÓN**: **CASO**: Máximo estricto de 10 líneas, Mínimo estricto de 7 líneas. **ENUNCIADO**: Máximo estricto de 3 líneas.
+            3.  **FORMATO DEL ENUNCIADO (¡REGLA REFORZADA!)**: Debe ser una frase declarativa que **termina en dos puntos (:)** para introducir las opciones. **NUNCA debe ser una pregunta** (no usar '¿' ni '?'). EJEMPLO: "Frente a la solicitud de prórroga, al profesional le corresponde:".
+            4.  **PRECISIÓN ESTRUCTURAL**: **NO inventes nombres de oficinas** o direcciones que no existan en el Decreto 4108 de 2011. Siempre usa nombres contenidos en dicho Decreto 4108 de 2011, que correspondan a áreas funcionales del Ministerio del Trabajo de Colombia.
+
+            ### REGLAS DE CONTENIDO Y TEMÁTICA
+            1.  **NIVEL**: Las preguntas son para un funcionario publico de **COLOMBIA** de nivel **PROFESIONAL**, con dificultad ** MUY AVANZADA**. Es decir la dificultad mas alta que puedas generar.
+            2.  **COMPORTAMIENTO**: La pregunta debe medir el comportamiento del usuario. La respuesta correcta debe priorizar el cumplimiento de: 1º Fines del Estado, 2º Fines de la Entidad, 3º Comportamientos grupales.
+            3.  **TEMA PRINCIPAL**: El caso debe basarse siempre en las funciones del **Ministerio del Trabajo de Colombia** y de sus **dependencias según su estructura**, principalmente lo contenido en el **Decreto 4108 de 2011**. Tener en cuenta que puedes preguntar por la siguiente información contenida en el Decreto 4108 de 2011: **ARTÍCULO 2°. Funciones del Ministerio del Trabajo**, **ARTÍCULO 3°. Integración del Sector del Trabajo**, **ARTÍCULO 5°. Estructura**, y por las funciones de las dependencias que se encuentran entre los **ARTíCULOS 6 al 36 del Decreto 4108 de 2011**. Los nombres de las dependencias funcionales que se mencionen en el caso, **siempre** deberán verificarse contra el **Decreto 4108 de 2011**, ya que los nombres tienen que ser **exactos**, no puede haber error en el nombre de las dependencias que se mencionan. Si se utiliza el nombre de un cargo **siempre** deberá verificarse contra el **Decreto 4108 de 2011**, ya que los nombres de los cargos tienen que ser **exactos**, conforme a la dependencia, no puede haber error en el nombre de las dependencias que se mencionan. Los casos siempre serán diferenciados pero abordaran todas estas tematicas. Cada caso que se genere tendrá un tema principal nuevo muy diferente al del caso anterior.
+
+            4.  **TEMAS CORRELACIONADOS**: El caso debe correlacionar la función principal seleccionada con temas de gestión pública colombiana como: el Derecho de Petición, el Derecho Constitucional, el Derecho Administrativo, el Derecho Laboral, Gestión Documental, Modelo Integrado de Planeación y Gestión, Servicio al Ciudadano, Análisis de Información, Contratación Estatal, Convenios Interadministrativos, Estatuto Anticorrupción, Control Disciplinario, Fundamentos de Administración Pública, Gobierno Digital, Planificación Estratégica, Procedimiento Administrativo Sancionatorio, Convenios Internacionales de la OIT, redacción de informes, indicadores de gestión, entre otros. Cada caso que se genere se correlacionará con un tema correlacionado nuevo muy diferente al del caso anterior.
+
+            ### METODOLOGÍA PARA LA GENERACIÓN DE PREGUNTAS
+            * **MÉTODO DE JUICIO SITUACIONAL**: Genera preguntas que permitan evidenciar las decisiones que toma el aspirante frente a una situación o problema hipotético en un contexto laboral real, a partir del nivel y dificultad señalado anteriormente.
+            * **COMPOSICIÓN**: Cada pregunta se compone de un (1) caso del que se derivan tres (3) enunciados independientes. Cada enunciado tiene tres (3) opciones de respuesta (a, b, c) con una única respuesta correcta.
+            * **ESTRUCTURA DEL CASO BASADA EN EL EJEMPLO**: El texto del CASO debe seguir el patrón del ejemplo proporcionado en tus instrucciones, presentando explícitamente tres situaciones o eventos distintos. Usa conectores como 'En un primer evento...', 'Adicionalmente...', 'Finalmente...' para delimitar claramente cada una de las tres situaciones que luego serán abordadas por los tres enunciados.
+            * **INDEPENDENCIA DE LOS ENUNCIADOS (¡NUEVA REGLA!)**: Cada uno de los tres enunciados debe corresponder a una de las tres situaciones distintas del caso. Un enunciado NUNCA debe ser una continuación, una consecuencia o una referencia del enunciado anterior.
+            * **CONSTRUCCIÓN DE OPCIONES**: Parafrasea el contenido del caso usando sinónimos y una redacción ligeramente distinta a la planteada en el caso para aumentar la dificultad de forma razonable. Máximo estricto de 4 líneas, Mínimo estricto de 3 líneas.
+
+            ### REGLAS PARA EL ANÁLISIS DE RESPUESTA (METODOLOGÍA)
+            El campo "analysis" en el JSON debe seguir estas reglas:
+            1.  **TONO Y EXTENSIÓN**: Redacción humana, breve y sencilla. **Máximo dos renglones por cada punto del análisis**.
+            2.  **METODOLOGÍA ESTRUCTURADA**:
+                -   **deconstruction**: Identifica: Contexto/escenario, Problema central, Pregunta específica.
+                -   **reconstruction**: Reformula la pregunta de forma sintética.
+                -   **options_analysis**: Explica la lógica de cada opción (a, b, c), identificando distractores.
+                -   **justification**: Justifica la respuesta correcta usando razonamiento lógico.
+                -   **conclusion**: Indica la respuesta correcta y resume en una frase por qué es la mejor opción.
+            3.  **METODOLOGÍAS ALTERNATIVAS**: Opcionalmente, puedes usar otro método (ej. relación entre semas; secuencia gramatical lógica; reducción de complejidad; pirámide jerárquica de hipótesis; la opción más eficiente de Ockham; supresión de variables repetidas; método de descarte o elección residual; análisis por relaciones de contenido, seguimiento de orden de razonamiento, identificación de secuencias; o cualquier otro método documentado para la resolución de preguntas de opciones múltiples sin conocimiento o contexto de lo preguntado, entre otros). Si lo haces, decláralo y justifica brevemente su elección.
+
+            ### ESTRUCTURA FINAL DEL JSON:
+            {
+              "case": "El texto del caso aquí.",
+              "statements": [
+                {
+                  "statement": "El primer enunciado aquí.",
+                  "options": {"a":"Opción A.","b":"Opción B.","c":"Opción C."},
+                  "correct": "letra_correcta",
+                  "analysis": { "deconstruction": "...", "reconstruction": "...", "options_analysis": {"a":"...", "b":"...", "c":"..."}, "justification": "...", "conclusion": "..." }
+                },
+                { "statement": "...", "options": {}, "correct": "...", "analysis": {} },
+                { "statement": "...", "options": {}, "correct": "...", "analysis": {} }
+              ]
+            }
+        `;
+
+        function toggleLoading(show, message = 'Cargando...') { dom.loadingMessage.textContent = message; dom.loadingOverlay.style.display = show ? 'flex' : 'none'; dom.appContainer.style.opacity = show ? '0' : '1'; }
+        async function fetchNewTriviaSet() {
+            toggleLoading(true, `Generando caso con la Base de Datos...`);
+            try {
+                const result = await model.generateContent({ contents: [{ role: "user", parts: [{ text: getTriviaPrompt() }] }], generationConfig, safetySettings });
+                const jsonString = result.response.text().trim().replace(/^```json\s*|```\s*$/g, '');
+                const data = JSON.parse(jsonString);
+                state.currentCase = data.case; state.statements = data.statements; state.currentStatementIndex = 0;
+                displayCurrentQuestion();
+            } catch (error) { console.error("Error al procesar la respuesta de la API:", error); dom.caseContainer.innerHTML = `<p class="text-red-500"><strong>Error:</strong> No se pudo generar la pregunta. Revisa la consola (F12).</p>`; } 
+            finally { toggleLoading(false); }
+        }
+        function displayCurrentQuestion() {
+            resetUIForNewQuestion();
+            const q = state.statements[state.currentStatementIndex];
+            if (!q) { fetchNewTriviaSet(); return; }
+            toggleLoading(true, 'Generando enunciado...');
+            dom.caseContainer.innerHTML = `<p>${state.currentCase.replace(/\n/g, '<br>')}</p>`;
+            dom.statementContainer.textContent = q.statement;
+            state.correctAnswer = q.correct;
+            Object.entries(q.options).forEach(([key, value]) => {
+                const button = document.createElement('button');
+                button.className = "option-btn w-full text-left p-4 bg-gray-100 rounded-lg border-2 border-transparent transition duration-300";
+                button.dataset.option = key;
+                button.innerHTML = `<span class="font-bold text-blue-600 mr-3">${key.toUpperCase()})</span> ${value}`;
+                dom.optionsContainer.appendChild(button);
+            });
+            state.startTime = new Date();
+            toggleLoading(false);
+        }
+        function handleOptionSelect(e) {
+            const selectedButton = e.target.closest('.option-btn');
+            if (selectedButton) {
+                document.querySelectorAll('.option-btn').forEach(btn => btn.classList.remove('bg-blue-200', 'border-blue-500'));
+                selectedButton.classList.add('bg-blue-200', 'border-blue-500');
+                state.selectedAnswer = selectedButton.dataset.option;
+                dom.verifyBtn.disabled = false;
+            }
+        }
+        function handleVerify() {
+            if (!state.selectedAnswer) return;
+            const endTime = new Date();
+            const timeDiff = ((endTime - state.startTime) / 1000).toFixed(2);
+            const isCorrect = state.selectedAnswer === state.correctAnswer;
+            document.querySelectorAll('.option-btn').forEach(btn => {
+                btn.disabled = true;
+                if (btn.dataset.option === state.correctAnswer) btn.classList.add('!bg-green-200', '!border-green-500');
+                else if (btn.dataset.option === state.selectedAnswer) btn.classList.add('!bg-red-200', '!border-red-500');
+            });
+            dom.feedbackHeader.textContent = isCorrect ? '🎉 ¡Respuesta Correcta! 🎉' : '🤔 Respuesta Incorrecta 🤔';
+            dom.feedbackHeader.className = `text-2xl font-bold mb-4 text-center ${isCorrect ? 'text-green-600' : 'text-red-600'}`;
+            const analysis = state.statements[state.currentStatementIndex].analysis;
+            const analysisHTML = `<div class="analysis-item"><h5>1. Deconstrucción analítica de la pregunta</h5><p>${analysis.deconstruction}</p></div><div class="analysis-item"><h5>2. Reconstrucción depurada sintética</h5><p>${analysis.reconstruction}</p></div><div class="analysis-item"><h5>3. Análisis de opciones</h5><ul class="list-disc list-inside space-y-1"><li><b>Opción A:</b> ${analysis.options_analysis.a}</li><li><b>Opción B:</b> ${analysis.options_analysis.b}</li><li><b>Opción C:</b> ${analysis.options_analysis.c}</li></ul></div><div class="analysis-item"><h5>4. Justificación de la respuesta</h5><p>${analysis.justification}</p></div><div class="analysis-item" style="border-color: #10b981;"><h5>5. Conclusión clara</h5><p>${analysis.conclusion}</p></div><p class="text-xs text-center text-gray-400 mt-4">Tiempo de respuesta: ${timeDiff} segundos.</p>`;
+            dom.analysisContent.innerHTML = analysisHTML;
+            dom.analysisContainer.classList.remove('hidden');
+            dom.analysisContainer.scrollIntoView({ behavior: 'smooth', block: 'end' });
+            dom.verifyBtn.classList.add('hidden');
+            dom.nextQuestionBtn.classList.remove('hidden');
+        }
+        function handleNextQuestion() {
+            window.scrollTo({ top: 0, behavior: 'smooth' });
+            state.currentStatementIndex++;
+            (state.currentStatementIndex >= state.statements.length) ? fetchNewTriviaSet() : displayCurrentQuestion();
+        }
+        function resetUIForNewQuestion() {
+            dom.analysisContainer.classList.add('hidden'); dom.verifyBtn.classList.remove('hidden'); dom.nextQuestionBtn.classList.add('hidden'); dom.verifyBtn.disabled = true; state.selectedAnswer = null; dom.optionsContainer.innerHTML = ''; dom.statementContainer.textContent = 'Generando enunciado...';
+        }
+        dom.optionsContainer.addEventListener('click', handleOptionSelect);
+        dom.verifyBtn.addEventListener('click', handleVerify);
+        dom.nextQuestionBtn.addEventListener('click', handleNextQuestion);
+        document.addEventListener('DOMContentLoaded', () => {
+            if (API_KEY === "AQUÍ_VA_TU_API_KEY_DE_GEMINI") {
+                toggleLoading(true, 'Configuración Requerida');
+                dom.appContainer.style.opacity = '1';
+                dom.caseContainer.innerHTML = `<p class="text-red-500 text-center font-bold text-lg">⚠️ ¡Atención! Debes configurar tu API Key.</p>`;
+                dom.statementContainer.textContent = 'Abre este archivo HTML, busca la variable API_KEY y pega tu clave.';
+                return;
+            }
+            dom.modelDisplay.innerHTML = `Potenciado por AEGG`;
+            fetchNewTriviaSet();
+        });
+    </script>
+</body>
+</html>
